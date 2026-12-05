@@ -710,8 +710,23 @@ async function handleObsQuery(
   }
 }
 
+/** Commands only the popup sends; a content script (a tab) never does. */
+const POPUP_ONLY_COMMANDS: ReadonlySet<ObsCommandMsg["command"]> = new Set([
+  "connect",
+  "disconnect",
+  "get_scenes",
+  "get_mic_inputs",
+]);
+
 onMessage((msg: ExtMessage, sender) => {
+  // A content script carries a tab; the popup does not. The tab drives only the
+  // automatic guard: the manual flag and the popup's own commands are refused
+  // from it, so a page cannot claim the user's controls.
+  const fromTab = sender.tab !== undefined;
   if ("type" in msg && msg.type === "obs_command") {
+    if (fromTab && (msg.data?.manual === true || POPUP_ONLY_COMMANDS.has(msg.command))) {
+      return undefined;
+    }
     return handleObsQuery(msg.command, msg.data, sender.tab?.id)
       .then((data) => ({ success: true, data }))
       .catch((e: Error) => ({ success: false, error: e.message }));
@@ -734,6 +749,7 @@ onMessage((msg: ExtMessage, sender) => {
     return applyNoteOps(msg.ops);
   }
   if ("type" in msg && msg.type === "obs_endpoint_set") {
+    if (fromTab) return undefined;
     // Транзакция «адрес+пароль» (ревью 27.08.2026): применяем ОБА значения
     // разом и гасим последующие storage-события, обновив снимок намерения —
     // иначе они устроили бы второй, уже расщеплённый, переход.
