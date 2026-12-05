@@ -178,6 +178,25 @@ function setScene(
   throw new Error("обработчик obs_command не найден");
 }
 
+function setScenePopup(manual = false): Promise<{ success: boolean; data?: unknown }> {
+  for (const fn of wiring.onMessage) {
+    const res = fn(
+      { type: "obs_command", command: "set_scene", data: { sceneName: "Ночь", manual } },
+      {},
+    );
+    if (res !== undefined) return res as never;
+  }
+  throw new Error("obs_command handler not found");
+}
+
+function deliverObs(msg: unknown, sender: unknown): unknown {
+  for (const fn of wiring.onMessage) {
+    const res = fn(msg, sender);
+    if (res !== undefined) return res;
+  }
+  return undefined;
+}
+
 const fresh = () => ({ tabId: OWNER, ts: Date.now() - 1000 });
 const stale = () => ({ tabId: OWNER, ts: Date.now() - OWNER_TTL_MS - 1 });
 
@@ -239,16 +258,16 @@ describe("set_scene: background спрашивает владельца", () => 
     expect(obs.scenes).toEqual(["Ночь"]);
   });
 
-  test("ручной клик проходит без опроса владельца", async () => {
+  test("ручной клик попапа проходит без опроса владельца", async () => {
     const obs = await bootConnected();
     store.data[OWNER_KEY] = fresh();
     wiring.pingAnswer.set(OWNER, { owning: true });
 
-    await setScene(ASKER, true);
+    await setScenePopup(true);
 
     expect(wiring.pings).toEqual([]);
     expect(obs.scenes).toEqual(["Ночь"]);
-    expect((store.data[OWNER_KEY] as { tabId: number }).tabId).toBe(ASKER);
+    expect((store.data[OWNER_KEY] as { tabId: number }).tabId).toBe(OWNER);
   });
 
   test("ответ без булева owning — как молчание: протухшая запись переходит по TTL", async () => {
@@ -337,5 +356,40 @@ describe("set_scene: владелец не отвечает", () => {
 
     expect(obs.scenes).toEqual(["Ночь"]);
     expect((store.data[OWNER_KEY] as { tabId: number }).tabId).toBe(ASKER);
+  });
+});
+
+describe("sender privileges: the popup owns the manual controls", () => {
+  test("a tab cannot assert the manual flag", async () => {
+    const obs = await bootConnected();
+    store.data[OWNER_KEY] = fresh();
+    wiring.pingAnswer.set(OWNER, { owning: true });
+    const res = await deliverObs(
+      { type: "obs_command", command: "set_scene", data: { sceneName: "Night", manual: true } },
+      { tab: { id: ASKER } },
+    );
+    expect(res).toBeUndefined();
+    expect(wiring.pings).toEqual([]);
+    expect(obs.scenes).toEqual([]);
+    expect((store.data[OWNER_KEY] as { tabId: number }).tabId).toBe(OWNER);
+  });
+
+  test("a tab cannot run a popup only command", async () => {
+    await bootConnected();
+    const res = await deliverObs(
+      { type: "obs_command", command: "get_mic_inputs" },
+      { tab: { id: ASKER } },
+    );
+    expect(res).toBeUndefined();
+  });
+
+  test("a tab cannot change the OBS endpoint", async () => {
+    await bootConnected();
+    const res = await deliverObs(
+      { type: "obs_endpoint_set", host: "ws://127.0.0.1:9999" },
+      { tab: { id: ASKER } },
+    );
+    expect(res).toBeUndefined();
+    expect(settings.current["obs_host"]).toBe("ws://localhost:4455");
   });
 });
